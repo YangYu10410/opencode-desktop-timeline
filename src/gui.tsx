@@ -518,8 +518,6 @@ function Rail() {
     if (!h) return ""
     if (h.loading) return "正在加载更早的消息…"
     if (h.error) return "加载失败，继续向上滚动重试"
-    if (h.complete) return `已加载全部 ${users().length} 条`
-    if (h.pages >= AUTO_PAGES) return `已加载最近 ${users().length} 条，继续向上滚动加载更早`
     return ""
   })
 
@@ -604,7 +602,19 @@ function Rail() {
   return (
     <Show when={session()}>
       <Portal mount={document.body}>
-        <div class="oc-rail">
+        <div
+          class="oc-rail"
+          onMouseEnter={() => {
+            const id = active()
+            if (!id) return
+            const card = document.querySelector<HTMLElement>(".oc-card")
+            const item = card?.querySelector<HTMLElement>(`[data-id="${id}"]`)
+            if (!card || !item) return
+            const cr = card.getBoundingClientRect()
+            const ir = item.getBoundingClientRect()
+            card.scrollTop += ir.top - cr.top - (card.clientHeight - ir.height) / 2
+          }}
+        >
           <div
             class="oc-ticks"
             style={{ gap: railMetrics().gap, transform: `scaleY(${railMetrics().scale})` }}
@@ -649,6 +659,7 @@ function Rail() {
               {(m) => (
                 <button
                   class="oc-item"
+                  data-id={m.id}
                   classList={{ "is-active": active() === m.id }}
                   title={
                     new Date(m.time.created).toLocaleString() + "  " + (m.text || "（无文本）")
