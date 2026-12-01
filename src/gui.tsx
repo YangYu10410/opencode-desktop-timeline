@@ -106,6 +106,15 @@ const css = `
   width: 16px;
   background: var(--v2-icon-icon-accent, var(--oc-accent, #4d6bfe));
 }
+.oc-state {
+  padding: 0.2em 0.64em 0.5em;
+  font-size: .82em;
+  line-height: 1.4;
+  opacity: .55;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 `
 
 function Rail() {
@@ -115,7 +124,33 @@ function Rail() {
   let hold = false
 
   const session = () => ctx.sessions.current()
-  const users = createMemo<UserMessage[]>(() => {
+
+  // 分页拉取的历史节点池，按会话分开存；宿主窗口只负责最新消息和实时增量
+  const PAGE_SIZE = 200
+  const AUTO_PAGES = 10
+  type History = {
+    nodes: Map<string, UserMessage>
+    cursor?: string
+    complete: boolean
+    loading: boolean
+    pages: number
+    error: boolean
+    gen: number
+    task?: Promise<void>
+  }
+  const histories = new Map<string, History>()
+  const [historyTick, setHistoryTick] = createSignal(0)
+  const historyOf = (sessionID: string) => {
+    let h = histories.get(sessionID)
+    if (!h) {
+      h = { nodes: new Map(), complete: false, loading: false, pages: 0, error: false, gen: 0 }
+      histories.set(sessionID, h)
+    }
+    return h
+  }
+
+  // 宿主当前窗口里的用户消息（含实时新增），用于合并和跟随滚动
+  const hostUsers = createMemo<UserMessage[]>(() => {
     const s = session()
     const data = s ? ctx.servers.get(s.server.id)?.data : undefined
     if (!s || !data) return []
@@ -124,6 +159,21 @@ function Rail() {
     return (data.session.message.list(s.id) as any[]).filter(
       (m) => m.type === "user" && (!revert || m.id < revert),
     ) as UserMessage[]
+  })
+
+  // 节点池 + 宿主窗口合并；新消息直接出现，历史由分页补齐
+  const users = createMemo<UserMessage[]>(() => {
+    historyTick()
+    const s = session()
+    if (!s) return []
+    const revert = ctx.servers.get(s.server.id)?.data?.session.get(s.id)?.revert?.messageID
+    const map = new Map<string, UserMessage>()
+    const h = histories.get(s.id)
+    if (h) for (const [id, m] of h.nodes) map.set(id, m)
+    for (const m of hostUsers()) map.set(m.id, m)
+    return [...map.values()]
+      .filter((m) => !revert || m.id < revert)
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   })
 
   const scrollerOf = (el: HTMLElement) => {
@@ -171,14 +221,26 @@ function Rail() {
 
   // 顶部有 sticky 会话标题，直接 scrollIntoView 会把目标顶到标题底下，所以手动扣掉标题高度。
   // 桌面端导航的 rAF 收尾可能会再动一次滚动，所以 180ms 后再校正一遍。
+  // 2.4.x 起 [data-session-title] 不存在，改为读取容器内所有 sticky/fixed 的实际底部。
+  const blockedTop = (scroller: HTMLElement) => {
+    const top = scroller.getBoundingClientRect().top
+    let max = 0
+    for (const e of scroller.querySelectorAll<HTMLElement>("*")) {
+      const p = getComputedStyle(e).position
+      if (p !== "sticky" && p !== "fixed") continue
+      const bottom = e.getBoundingClientRect().bottom - top
+      if (bottom > max) max = bottom
+    }
+    return max
+  }
+
   const reveal = (el: HTMLElement) => {
     const scroller = scrollerOf(el)
     if (!scroller) {
       el.scrollIntoView({ block: "start", behavior: "auto" })
       return
     }
-    const title = scroller.querySelector<HTMLElement>("[data-session-title]")
-    const offset = title?.offsetHeight ?? 64
+    const offset = blockedTop(scroller)
     const align = () => {
       const delta = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top
       scroller.scrollTop += delta - offset
@@ -194,12 +256,12 @@ function Rail() {
 
   const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
 
-  // 目标行对齐到 sticky 标题下沿，和宿主 scrollToElement 同一规则
+  // 目标行对齐到 sticky 标题下沿
   const alignTop = (el: HTMLElement) => {
     const scroller = scrollerOf(el)
     if (!scroller) return
-    const title = scroller.querySelector<HTMLElement>("[data-session-title]")
-    const delta = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - (title?.offsetHeight ?? 0)
+    const offset = blockedTop(scroller)
+    const delta = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - offset
     if (Math.abs(delta) > 0.5) scroller.scrollTop += delta
   }
 
@@ -250,8 +312,7 @@ function Rail() {
     if (target < 0) return false
     const anchors = anchorsOf(scroller)
     if (!anchors.length) return false
-    const title = scroller.querySelector<HTMLElement>("[data-session-title]")
-    const offset = title?.offsetHeight ?? 0
+    const offset = blockedTop(scroller)
     const page = Math.max(64, scroller.clientHeight - offset - 40)
     const first = anchors[0]
     const last = anchors[anchors.length - 1]
@@ -323,14 +384,17 @@ function Rail() {
   // 遮住行 → 宿主落位 → 等虚拟器测量稳定 → 两次对齐 → 揭开
   const go = async (id: string) => {
     if (!users().some((m) => m.id === id)) return
-    const seq = ++jumpSeq
-    setActive(id)
-    hold = true
-
     const row = document.querySelector<HTMLElement>("[data-message-id]")
     const scroller = row ? scrollerOf(row) : undefined
     const content = scroller?.querySelector<HTMLElement>("[data-timeline-virtual-content]")
-    if (!scroller || !content) return
+    if (!scroller || !content) {
+      await jumpDom(id)
+      return
+    }
+
+    const seq = ++jumpSeq
+    setActive(id)
+    hold = true
 
     const previous = content.style.visibility
     content.style.visibility = "hidden"
@@ -361,14 +425,102 @@ function Rail() {
     }
   }
 
-  const loaded = new Set<string>()
+  const loadPage = async (s: NonNullable<ReturnType<typeof session>>) => {
+    const client = s.server.client
+    if (!client) return false
+    const h = historyOf(s.id)
+    if (h.loading || h.complete) return false
+    const gen = h.gen
 
+    h.loading = true
+    h.error = false
+    setHistoryTick((v) => v + 1)
+    try {
+      const page = await client.message.list({
+        sessionID: s.id,
+        limit: PAGE_SIZE,
+        type: "user",
+        ...(h.cursor ? { cursor: h.cursor } : { order: "desc" as const }),
+      })
+      if (h.gen !== gen || session()?.id !== s.id) return false
+      let fresh = 0
+      for (const m of page.data as any[]) {
+        if (m.type !== "user" || h.nodes.has(m.id)) continue
+        h.nodes.set(m.id, m as UserMessage)
+        fresh++
+      }
+      h.pages++
+      const next = page.cursor?.next ?? undefined
+      if (!next || fresh === 0) h.complete = true
+      h.cursor = next
+      return !h.complete
+    } catch {
+      if (h.gen === gen) h.error = true
+      return false
+    } finally {
+      if (h.gen === gen) {
+        h.loading = false
+        setHistoryTick((v) => v + 1)
+      }
+    }
+  }
+
+  const startLoad = (s: NonNullable<ReturnType<typeof session>>) => {
+    const h = historyOf(s.id)
+    if (h.complete || h.task) return
+    const gen = h.gen
+    const task = (async () => {
+      for (let i = 0; i < AUTO_PAGES; i++) {
+        if (h.gen !== gen) break
+        const ok = await loadPage(s)
+        if (!ok || h.gen !== gen || session()?.id !== s.id || h.complete) break
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+    })()
+    h.task = task
+    void task.finally(() => {
+      if (h.task === task) {
+        h.task = undefined
+        setHistoryTick((v) => v + 1)
+      }
+    })
+  }
+
+  // 进入会话自动拉；revert 变化（undo/清除撤销）时池会过期，清空后重拉
+  const revertSeen = new Map<string, string | undefined>()
   createEffect(() => {
     const s = session()
-    const data = s ? ctx.servers.get(s.server.id)?.data : undefined
-    if (!s || !data || loaded.has(s.id)) return
-    loaded.add(s.id)
-    void data.session.message.loadMore(s.id, { all: true }).catch(() => {})
+    if (!s) return
+    const data = ctx.servers.get(s.server.id)?.data
+    const revert = data?.session.get(s.id)?.revert?.messageID
+    const prev = revertSeen.get(s.id)
+    revertSeen.set(s.id, revert)
+    if (prev !== undefined && prev !== revert) {
+      const h = historyOf(s.id)
+      h.nodes.clear()
+      h.cursor = undefined
+      h.complete = false
+      h.pages = 0
+      h.error = false
+      h.loading = false
+      h.task = undefined
+      h.gen++
+      setHistoryTick((v) => v + 1)
+    }
+    startLoad(s)
+  })
+
+  const historyLabel = createMemo(() => {
+    historyTick()
+    const s = session()
+    if (!s) return ""
+    const h = histories.get(s.id)
+    if (!h) return ""
+    if (h.loading) return "正在加载更早的消息…"
+    if (h.error) return "加载失败，继续向上滚动重试"
+    if (h.complete) return `已加载全部 ${users().length} 条`
+    if (h.pages >= AUTO_PAGES) return `已加载最近 ${users().length} 条，继续向上滚动加载更早`
+    return ""
   })
 
   createEffect(() => {
@@ -471,8 +623,28 @@ function Rail() {
               // 卡片滚不动时别把滚轮传给页面
               if (!canScroll || atTop || atBottom) event.preventDefault()
               event.stopPropagation()
+              // 已经在顶部还继续往上滚时补拉下一页（scrollTop 不变，onScroll 不会再触发）
+              if (atTop) {
+                const s = session()
+                if (!s) return
+                const h = historyOf(s.id)
+                if (h.loading || h.task || h.complete) return
+                void loadPage(s)
+              }
+            }}
+            onScroll={(event) => {
+              const el = event.currentTarget
+              if (el.scrollTop > 0) return
+              const s = session()
+              if (!s) return
+              const h = historyOf(s.id)
+              if (h.loading || h.task || h.complete) return
+              void loadPage(s)
             }}
           >
+            <Show when={historyLabel()}>
+              <div class="oc-state">{historyLabel()}</div>
+            </Show>
             <For each={users()}>
               {(m) => (
                 <button
