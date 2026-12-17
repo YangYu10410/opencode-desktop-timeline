@@ -20,11 +20,11 @@
   },
   "exports": {
     ".": "./index.ts",
-    "./gui-experimental": "./gui-experimental.cjs"
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "files": [
     "index.ts",
-    "gui-experimental.cjs"
+    "gui"
   ],
   "scripts": {
     "build": "vite build",

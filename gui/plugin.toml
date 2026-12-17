@@ -1,0 +1,5 @@
+id = "opencode-desktop-timeline"
+name = "Timeline"
+version = "0.1.4"
+contract = "1.17"
+description = "Right-edge rail of user turns; hover to expand, click a turn to jump to it."
