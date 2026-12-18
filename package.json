@@ -1,6 +1,6 @@
 {
   "name": "opencode-desktop-timeline",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "DeepSeek-style message timeline rail for OpenCode Desktop: one tick per user message, click to jump.",
   "license": "MIT",
   "type": "module",
@@ -20,11 +20,12 @@
   },
   "exports": {
     ".": "./index.ts",
-    "./gui-experimental": "./gui-experimental.cjs"
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "files": [
     "index.ts",
-    "gui-experimental.cjs"
+    "gui-experimental.cjs",
+    "gui"
   ],
   "scripts": {
     "build": "vite build",

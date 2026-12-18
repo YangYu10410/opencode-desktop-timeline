@@ -1,0 +1,6 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "opencode-desktop-timeline"
+name = "Timeline"
+version = "0.1.5"
+contract = "1.17"
+description = "Right-edge rail of user messages: hover to expand the list, click to jump."
