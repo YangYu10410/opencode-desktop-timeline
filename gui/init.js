@@ -1,6 +1,7 @@
 "use strict";
 
-// opencode-desktop-timeline GUI part for OpenCode Desktop 2.6.3 (Psychoscript/plugin.toml).
+// opencode-desktop-timeline GUI part for OpenCode Desktop 2.6.x (Psychoscript/plugin.toml).
+// Floating right-edge overlay: no layout space, above the session.
 // Port of the original Electron/Solid rail (src/gui.tsx): one tick per user message on the
 // right edge, current turn highlighted, hover expands the list (time + summary tooltip),
 // click jumps to the message. Long sessions page older user messages from the server.
@@ -13,6 +14,7 @@ const AUTO_PAGES = 10;
 const RAIL_WIDTH = 32;
 const RAIL_RIGHT = 14;
 const TICKS_WIDTH = 18;
+const HOT_ZONE_PAD = 32;
 const CARD_WIDTH = 23.5 * 13;
 const CARD_PAD = 0.7 * 13;
 const CARD_RADIUS = 13;
@@ -74,7 +76,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   let disposed = false;
   let expanded = false;
-  let hoverTicks = false;
+  let hoverTrigger = false;
   let hoverCard = false;
   let hoveredId = null;
   let collapseTimer = null;
@@ -115,7 +117,7 @@ module.exports = plugin.defineWindow((ctx) => {
     collapseTimer = task.delay(COLLAPSE_DELAY_MS / 1000, () => {
       collapseTimer = null;
       if (disposed) return;
-      if (!hoverTicks && !hoverCard && expanded) {
+      if (!hoverTrigger && !hoverCard && expanded) {
         expanded = false;
         hoveredId = null;
         changed.Fire();
@@ -140,13 +142,13 @@ module.exports = plugin.defineWindow((ctx) => {
     changed.Fire();
   }
 
-  function onTicksHover(event) {
+  function onTriggerHover(event) {
     const entered = !!(event && event.entered);
     if (entered) {
-      hoverTicks = true;
+      hoverTrigger = true;
       expand();
     } else {
-      hoverTicks = false;
+      hoverTrigger = false;
       scheduleCollapse();
     }
   }
@@ -524,7 +526,6 @@ module.exports = plugin.defineWindow((ctx) => {
         align: "end",
         gap: metrics.gap,
         opacity: expandedNow ? 0 : 1,
-        onHover: view.Handler(onTicksHover),
       },
       chunks
     );
@@ -591,13 +592,12 @@ module.exports = plugin.defineWindow((ctx) => {
     );
   }
 
-  function cardNode(view, sessionId, serverKey, users, activeIndex, stateLabel, viewportHeight) {
+  function cardNode(view, sessionId, serverKey, users, activeIndex, stateLabel, availableHeight) {
     const stateH = stateLabel ? STATE_HEIGHT : 0;
     const contentHeight = CARD_PAD * 2 + stateH + users.length * ITEM_HEIGHT;
-    const maxCardHeight = viewportHeight * MAX_CARD_FRACTION;
+    const maxCardHeight = availableHeight * MAX_CARD_FRACTION;
     const cardHeight = Math.min(contentHeight, maxCardHeight);
     const listHeight = Math.max(0, cardHeight - CARD_PAD * 2 - stateH);
-    const top = Math.max(0, (viewportHeight - cardHeight) / 2);
 
     const listKey = [
       users.length,
@@ -717,7 +717,7 @@ module.exports = plugin.defineWindow((ctx) => {
     return ui.col(
       {
         key: "timeline-card",
-        pin: { right: RAIL_RIGHT, top },
+        mr: RAIL_RIGHT,
         w: CARD_WIDTH,
         h: cardHeight,
         pad: CARD_PAD,
@@ -734,12 +734,12 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   // ---------------------------------------------------------------------------
-  // Slot: window.right
+  // Slot: window.overlay (transparent, above the session, takes no layout space)
   // ---------------------------------------------------------------------------
 
   ctx.AddSlot({
     id: "timeline-rail",
-    at: "window.right",
+    at: "window.overlay",
     order: 10,
     render: (view, props) => {
       const sessionId = props && typeof props.sessionId === "string" ? props.sessionId : "";
@@ -795,7 +795,8 @@ module.exports = plugin.defineWindow((ctx) => {
 
       const expandedNow = expanded;
       const stateLabel = historyLabel(sessionId);
-      const viewportHeight = typeof props.height === "number" && props.height > 0 ? props.height : 800;
+      // 2.6.4 passes the available window size to window.overlay; older builds omit it.
+      const layoutHeight = typeof props.height === "number" && props.height > 0 ? props.height : 800;
 
       const version = [
         sessionId,
@@ -807,25 +808,57 @@ module.exports = plugin.defineWindow((ctx) => {
         expandedNow ? 1 : 0,
         stateLabel,
         view.dark ? 1 : 0,
-        Math.round(viewportHeight),
+        Math.round(layoutHeight),
         changed.Version(),
       ].join("|");
 
       return view.Memo("timeline-rail", version, () => {
-        const ticks = ticksColumn(view, sessionId, users, activeIndex, expandedNow, viewportHeight);
-        const children = [ticks];
-        if (expandedNow) {
-          children.push(cardNode(view, sessionId, serverKey, users, activeIndex, stateLabel, viewportHeight));
-        }
-        return ui.col(
+        const ticks = ticksColumn(view, sessionId, users, activeIndex, expandedNow, layoutHeight);
+        // Right-edge hot zone: the visible ticks stay at right 14..32pt, and the transparent
+        // 14pt strip up to the window edge plus vertical slack around the ticks expands the rail.
+        // Keep it tied to the tick stack so it never covers the titlebar caption buttons.
+        const trigger = ui.col(
           {
-            key: "timeline-rail-root",
+            key: "timeline-trigger",
             w: RAIL_WIDTH,
-            h: "full",
+            py: HOT_ZONE_PAD,
             justify: "center",
             align: "end",
+            onHover: view.Handler(onTriggerHover),
           },
-          children
+          [ticks]
+        );
+        const layers = [
+          ui.col(
+            {
+              key: "timeline-trigger-layer",
+              pin: { left: 0, top: 0, right: 0, bottom: 0 },
+              justify: "center",
+              align: "end",
+            },
+            [trigger]
+          ),
+        ];
+        if (expandedNow) {
+          layers.push(
+            ui.col(
+              {
+                key: "timeline-card-layer",
+                pin: { left: 0, top: 0, right: 0, bottom: 0 },
+                justify: "center",
+                align: "end",
+              },
+              [cardNode(view, sessionId, serverKey, users, activeIndex, stateLabel, layoutHeight)]
+            )
+          );
+        }
+        return ui.box(
+          {
+            key: "timeline-overlay-root",
+            w: "full",
+            h: "full",
+          },
+          layers
         );
       });
     },
