@@ -94,6 +94,8 @@ opencode plugin add /absolute/path/to/this/repo
 
 **`gui-experimental.cjs` 必须提交。** GitHub 安装不会在安装时构建，缺少这个文件插件就没有 GUI。
 
+使用支持直接加载 TypeScript 的 Node.js 运行 `node --test tests/blocked-top.test.mjs` 可验证顶部遮挡计算，无需启动桌面端。
+
 ## License
 
 MIT

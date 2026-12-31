@@ -1,6 +1,7 @@
 import { Plugin, Slot, Style, usePlugin } from "@opencode/plugin/gui"
 import { Portal } from "solid-js/web"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
+import { blockedTop } from "./blocked-top"
 
 type UserMessage = {
   id: string
@@ -219,51 +220,30 @@ function Rail() {
     scroller?.dispatchEvent(new WheelEvent("wheel", { deltaY: -1, bubbles: true }))
   }
 
-  // 顶部有 sticky 会话标题，直接 scrollIntoView 会把目标顶到标题底下，所以手动扣掉标题高度。
-  // 桌面端导航的 rAF 收尾可能会再动一次滚动，所以 180ms 后再校正一遍。
-  // 2.4.x 起 [data-session-title] 不存在，改为读取容器内所有 sticky/fixed 的实际底部。
-  const blockedTop = (scroller: HTMLElement) => {
-    const top = scroller.getBoundingClientRect().top
-    let max = 0
-    for (const e of scroller.querySelectorAll<HTMLElement>("*")) {
-      const p = getComputedStyle(e).position
-      if (p !== "sticky" && p !== "fixed") continue
-      const bottom = e.getBoundingClientRect().bottom - top
-      if (bottom > max) max = bottom
-    }
-    return max
+  // 跳转后可能有新的标题吸顶，每次校正都要重新测量遮挡。
+  const alignTop = (el: HTMLElement, scroller = scrollerOf(el), tolerance = 0.5) => {
+    if (!scroller) return
+    const offset = blockedTop(scroller)
+    const delta = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - offset
+    if (Math.abs(delta) > tolerance) scroller.scrollTop += delta
   }
 
+  // 顶部有 sticky 会话标题，直接 scrollIntoView 会把目标顶到标题底下，所以手动扣掉标题高度。
+  // 桌面端导航的 rAF 收尾可能会再动一次滚动，所以 180ms 后再校正一遍。
   const reveal = (el: HTMLElement) => {
     const scroller = scrollerOf(el)
     if (!scroller) {
       el.scrollIntoView({ block: "start", behavior: "auto" })
       return
     }
-    const offset = blockedTop(scroller)
-    const align = () => {
-      const delta = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top
-      scroller.scrollTop += delta - offset
-    }
-    align()
-    align()
+    alignTop(el, scroller, 0)
+    alignTop(el, scroller, 0)
     setTimeout(() => {
-      if (!el.isConnected) return
-      const delta = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top
-      if (Math.abs(delta - offset) > 2) align()
+      if (el.isConnected) alignTop(el, scroller, 2)
     }, 180)
   }
 
   const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
-
-  // 目标行对齐到 sticky 标题下沿
-  const alignTop = (el: HTMLElement) => {
-    const scroller = scrollerOf(el)
-    if (!scroller) return
-    const offset = blockedTop(scroller)
-    const delta = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - offset
-    if (Math.abs(delta) > 0.5) scroller.scrollTop += delta
-  }
 
   // 宿主落位后虚拟器还会测量并位移一次内容：
   // 等「内容高度 + 目标位置」连续 3 帧不变，再交给 alignTop
